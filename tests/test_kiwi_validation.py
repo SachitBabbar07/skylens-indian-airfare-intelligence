@@ -34,6 +34,19 @@ def sample():
     return query, document
 
 
+@pytest.fixture
+def nonstop_sample(sample):
+    query, document = sample
+    result = deepcopy(document)
+    offer = result['itineraries'][0]
+    offer.update(id='fixture-nonstop', price=6000)
+    leg = offer['outbound']
+    segment = leg['segments'][0]
+    segment.update(to=leg['to'], arrivalTime=leg['arrivalTime'])
+    leg.update(stops=0, segments=[segment], route=[leg['from'], leg['to']])
+    return query, result
+
+
 def rpc_transport(tool_response):
     async def respond(request):
         rpc = json.loads(request.content)
@@ -68,6 +81,46 @@ def assert_invalid(query, document):
     with pytest.raises(FareError) as failure:
         search(query, document)
     assert failure.value.code == 'invalid_response'
+
+
+@pytest.mark.parametrize('probe', ['nonstop', 'empty', 'wrong_date', 'connecting', 'unavailable', 'slow'])
+def test_connecting_sample_checks_for_nonstop_fares(sample, nonstop_sample, probe, monkeypatch):
+    query, connecting = sample
+    _, nonstop = nonstop_sample
+    monkeypatch.setattr('backend.app.kiwi_fares.NONSTOP_PROBE_TIMEOUT_SECONDS', 0.05)
+    calls = []
+
+    async def respond(rpc):
+        args = rpc['params']['arguments']
+        calls.append(args)
+        if args.get('max_sector_stopovers') != 0:
+            return httpx.Response(200, json=tool_reply(rpc, connecting))
+        if probe == 'unavailable':
+            return httpx.Response(429)
+        if probe == 'slow':
+            await asyncio.Future()
+        if probe == 'wrong_date':
+            leg = nonstop['itineraries'][0]['outbound']
+            day = query.departure_date + timedelta(days=1)
+            leg.update(departureTime=f'{day}T08:00:00', arrivalTime=f'{day}T11:00:00')
+            leg['segments'][0].update(departureTime=leg['departureTime'], arrivalTime=leg['arrivalTime'])
+        result = {'empty': connecting | {'itineraries': []}, 'connecting': connecting}.get(probe, nonstop)
+        return httpx.Response(200, json=tool_reply(rpc, result))
+
+    async def run():
+        async with httpx.AsyncClient(transport=rpc_transport(respond)) as client:
+            service = FareService(provider=KiwiFareProvider(client), timeout_seconds=0.5, provider_cache_seconds=60)
+            response = await service.estimate(query)
+            assert await service.estimate(query) == response
+            return response
+
+    result = asyncio.run(run())
+    assert result.estimation_method == 'market_reference'
+    assert result.stop_profile == ([0] if probe == 'nonstop' else [1])
+    assert result.estimated_median == (6000 if probe == 'nonstop' else 8000)
+    assert ('sample includes connections' in result.disclaimer) == (probe != 'nonstop')
+    assert len(calls) == 2
+    assert calls[1] == calls[0] | {'max_sector_stopovers': 0}
 
 
 @pytest.mark.parametrize(('category', 'value'), [('adults', True), ('infants', False), ('adults', 1.0)])
@@ -169,8 +222,8 @@ def test_malformed_jsonrpc_reply_cannot_produce_a_quote(sample, change):
 
 
 @pytest.mark.parametrize('fail_first_lookup', [False, True])
-def test_concurrent_identical_searches_share_upstream_result(sample, fail_first_lookup):
-    query, document = sample
+def test_concurrent_identical_searches_share_upstream_result(nonstop_sample, fail_first_lookup):
+    query, document = nonstop_sample
 
     async def run():
         started, release = asyncio.Event(), asyncio.Event()
@@ -203,8 +256,8 @@ def test_concurrent_identical_searches_share_upstream_result(sample, fail_first_
     asyncio.run(run())
 
 
-def test_cancelling_one_waiter_preserves_another_identical_search(sample):
-    query, document = sample
+def test_cancelling_one_waiter_preserves_another_identical_search(nonstop_sample):
+    query, document = nonstop_sample
 
     async def run():
         started, release = asyncio.Event(), asyncio.Event()

@@ -131,6 +131,8 @@ def select_estimate(
         else:
             range_kind = 'interquartile'
             disclaimer = f'The range covers the middle half of full-party fares across {observations} comparable itineraries.'
+        if any(reference.stop_profile):
+            disclaimer += ' This sample includes connections. Nonstop fares may differ.'
         disclaimer += ' The booking price can change.'
     else:
         method = 'unavailable'

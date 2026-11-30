@@ -16,6 +16,7 @@ from backend.app.hybrid_estimator import EstimateResponse, select_estimate
 
 log = logging.getLogger(__name__)
 T = TypeVar('T', LiveQuote, ValidatedModelEstimate)
+DEFAULT_FARE_TIMEOUT_SECONDS = 10
 ErrorCode = Literal['unconfigured', 'unsupported', 'authentication', 'quota', 'rate_limit',
                     'timeout', 'tls_verification', 'unavailable', 'invalid_response']
 ERRORS: dict[ErrorCode, tuple[int, str]] = {
@@ -46,7 +47,7 @@ class _MarketLookup:
 
 class FareService:
     def __init__(self, provider: LiveFareProvider | None = None, model: ValidatedFareModel | None = None,
-                 timeout_seconds: float = 10, provider_cache_seconds: float = 0):
+                 timeout_seconds: float = DEFAULT_FARE_TIMEOUT_SECONDS, provider_cache_seconds: float = 0):
         self.provider = provider
         # Only reviewed customer adapters may be registered here. Research models
         # use a separate store and have no customer target or evaluation approval.

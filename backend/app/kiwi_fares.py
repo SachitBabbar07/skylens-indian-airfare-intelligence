@@ -13,12 +13,13 @@ from itertools import count
 
 import httpx
 
-from backend.app.fare_service import FareError
+from backend.app.fare_service import DEFAULT_FARE_TIMEOUT_SECONDS, FareError
 from backend.app.flight_fares import DOMESTIC_AIRLINES, IST, Fare, FlightLeg, FlightSearch, LiveQuote, SearchSupport
 
 
 KIWI_URL = 'https://mcp.kiwi.com'
 MAX_RESPONSE_BYTES = 2_000_000
+NONSTOP_PROBE_TIMEOUT_SECONDS = 4
 EVENT_LINE_END = re.compile(rb'[\r\n]')
 LOG = logging.getLogger(__name__)
 AIRLINE_CODES = {
@@ -109,6 +110,8 @@ class KiwiFareProvider:
         return result
 
     async def search(self, request: FlightSearch) -> list[LiveQuote]:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
         await self._initialize()
         carrier = AIRLINE_CODES.get(request.airline)
         cabin_code, cabin_labels = CABINS[request.cabin]
@@ -120,6 +123,24 @@ class KiwiFareProvider:
             args['select_airlines'] = carrier
         if request.return_date:
             args.update(returnDate=request.return_date.strftime('%d/%m/%Y'), returnDateFlexDays=0)
+        quotes = await self._search_offers(request, args, carrier, cabin_labels)
+        if not quotes or any(_is_upcoming_nonstop(quote) for quote in quotes):
+            return quotes
+
+        # The provider caps the default price-sorted list. Ask explicitly for
+        # nonstop availability before using connecting fares from that list.
+        remaining = DEFAULT_FARE_TIMEOUT_SECONDS - (loop.time() - started) - 0.5
+        if remaining <= 0:
+            return quotes
+        try:
+            async with asyncio.timeout(min(NONSTOP_PROBE_TIMEOUT_SECONDS, remaining)):
+                nonstop = await self._search_offers(request, args | {'max_sector_stopovers': 0}, carrier, cabin_labels)
+        except (FareError, TimeoutError):
+            return quotes
+        return [quote for quote in nonstop if _is_upcoming_nonstop(quote)] or quotes
+
+    async def _search_offers(self, request: FlightSearch, args: dict, carrier: str | None,
+                             cabin_labels: set[str]) -> list[LiveQuote]:
         result = await self._rpc('tools/call', {'name': 'search-flight', 'arguments': args})
         data = result.get('structuredContent')
         if result.get('isError') or not isinstance(data, dict):
@@ -144,6 +165,10 @@ class KiwiFareProvider:
         if data['itineraries'] and not quotes:
             raise FareError('invalid_response')
         return list(quotes.values())
+
+
+def _is_upcoming_nonstop(quote: LiveQuote) -> bool:
+    return quote.legs[0].departure > quote.retrieved_at and all(leg.stops == 0 for leg in quote.legs)
 
 
 async def _read_reply(response: httpx.Response, request_id: int) -> dict:
