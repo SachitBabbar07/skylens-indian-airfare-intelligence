@@ -74,6 +74,13 @@ Run `npm --prefix frontend test` and `npm --prefix frontend run build`. With the
 
 ## Deployment
 
-The planned host is a single Render web service for the frontend and FastAPI. The deployment uses a private build source with the checksummed model binaries and tracks the exact public source revision. The public URL will be listed after hosted verification. [Deployment configuration and verification](docs/DEPLOYMENT.md)
+SkyLens is live on a single Render Free web service in Singapore. Vite and FastAPI share one HTTPS origin. The private build source contains the checksummed model binaries and tracks the deployed public source revision. The first request after the instance sleeps can take around a minute. [Deployment configuration and production verification](docs/DEPLOYMENT.md) · [Render free-service limits](https://render.com/docs/free)
+
+| Live service | Link |
+| --- | --- |
+| Flight search | [Open SkyLens](https://skylens-indian-airfare.onrender.com/) |
+| Backend readiness | [FastAPI health](https://skylens-indian-airfare.onrender.com/health) |
+| API reference | [Swagger UI](https://skylens-indian-airfare.onrender.com/docs) · [OpenAPI JSON](https://skylens-indian-airfare.onrender.com/openapi.json) |
+| Historical analysis | [Research Mode](https://skylens-indian-airfare.onrender.com/research.html) |
 
 SkyLens source and original documentation are [MIT licensed](LICENSE). Third-party data and artifacts retain their source terms.
