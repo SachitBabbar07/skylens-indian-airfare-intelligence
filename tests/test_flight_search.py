@@ -301,3 +301,31 @@ def test_only_eligible_observations_are_cached_and_expire(client, query, monkeyp
     empty = client.post('/flights/estimate', json=query).json()
     assert empty['estimation_method'] == 'unavailable' and empty['estimated_low'] is None
     assert len(provider.requests) == 3
+
+
+def test_cache_never_prices_a_flight_after_departure(client, query, monkeypatch):
+    from backend.app import fare_service
+
+    today = datetime.now(IST).date()
+    departure = datetime.combine(today, time(10), tzinfo=IST)
+    now = departure - timedelta(seconds=10)
+
+    class TestClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(fare_service, 'datetime', TestClock)
+    monkeypatch.setattr(fare_service, 'monotonic', lambda: 20)
+    query['departure_date'] = today.isoformat()
+
+    provider = Stub(lambda request: [quote(request) | {'retrieved_at': now}])
+    client.app.state.fare_service = FareService(provider=provider, provider_cache_seconds=60)
+    assert client.post('/flights/estimate', json=query).json()['estimation_method'] == 'market_reference'
+
+    now += timedelta(seconds=30)
+    provider.respond = lambda _: []
+    expired = client.post('/flights/estimate', json=query).json()
+    assert expired['estimation_method'] == 'unavailable'
+    assert expired['estimated_median'] is None
+    assert len(provider.requests) == 2

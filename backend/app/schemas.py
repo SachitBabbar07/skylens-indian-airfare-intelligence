@@ -2,9 +2,11 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
+ResearchModelId = Literal['cabin_2023', 'network_2020']
+
 class PredictionRequest(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True,allow_inf_nan=False)
-    model_id:Literal['cabin_2023','network_2020']
+    model_id:ResearchModelId
     origin:str=Field(pattern=r'^[A-Z]{3}$')
     destination:str=Field(pattern=r'^[A-Z]{3}$')
     airline:str=Field(min_length=1,max_length=120)

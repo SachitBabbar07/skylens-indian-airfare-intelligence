@@ -19,6 +19,7 @@ from backend.app.flight_fares import DOMESTIC_AIRLINES, IST, Fare, FlightLeg, Fl
 
 KIWI_URL = 'https://mcp.kiwi.com'
 MAX_RESPONSE_BYTES = 2_000_000
+EVENT_LINE_END = re.compile(rb'[\r\n]')
 LOG = logging.getLogger(__name__)
 AIRLINE_CODES = {
     'air_india': 'AI', 'air_india_express': 'IX', 'akasa_air': 'QP', 'alliance_air': '9I', 'fly91': 'IC',
@@ -86,16 +87,9 @@ class KiwiFareProvider:
                     raise FareError(codes.get(response.status_code, 'unavailable'))
                 if method == 'initialize' and (session := response.headers.get('Mcp-Session-Id')):
                     self._headers['Mcp-Session-Id'] = session
-                # Kiwi ends each POST response after the reply. Drain it so httpx
-                # can reuse the verified TLS connection for the search itself.
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > MAX_RESPONSE_BYTES:
-                        raise FareError('invalid_response')
                 if notification and response.status_code == 202:
                     return {}
-                envelope = _decode_reply(body, response.headers.get('Content-Type', ''), request_id)
+                envelope = await _read_reply(response, request_id)
         except httpx.TimeoutException:
             LOG.warning('Kiwi fare service timed out operation=%s', method)
             raise FareError('timeout') from None
@@ -152,22 +146,51 @@ class KiwiFareProvider:
         return list(quotes.values())
 
 
-def _decode_reply(body: bytearray, content_type: str, request_id: int) -> dict:
-    if content_type.startswith('text/event-stream'):
-        lines = []
-        for line in body.decode('utf-8').splitlines():
-            if line.startswith('data:'):
-                lines.append(line[5:].removeprefix(' '))
-            if not line and lines:
-                message = json.loads('\n'.join(lines), parse_float=Decimal)
-                if isinstance(message, dict) and message.get('id') == request_id:
+async def _read_reply(response: httpx.Response, request_id: int) -> dict:
+    content_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip().lower()
+    is_event_stream = content_type == 'text/event-stream'
+    body = bytearray()
+    data_lines = []
+    line_start = 0
+    async for chunk in response.aiter_bytes():
+        offset = len(body)
+        if offset + len(chunk) > MAX_RESPONSE_BYTES:
+            raise FareError('invalid_response')
+        body.extend(chunk)
+        if not is_event_stream:
+            continue
+        for ending in EVENT_LINE_END.finditer(chunk):
+            line_end = offset + ending.start()
+            # Consume CRLF as one delimiter, including when split across chunks.
+            if line_end and body[line_end - 1:line_end + 1] == b'\r\n':
+                line_start = line_end + 1
+                continue
+            line = body[line_start:line_end]
+            line_start = line_end + 1
+            if line.startswith(b'data:'):
+                data_lines.append(line[5:].removeprefix(b' '))
+            elif not line and data_lines:
+                if (message := _matching_reply(b'\n'.join(data_lines), request_id)) is not None:
+                    # A full response identifies the end of this RPC even if the stream stays open.
                     return message
-                lines.clear()
-    else:
-        message = json.loads(body, parse_float=Decimal)
-        if isinstance(message, dict) and message.get('id') == request_id:
+                data_lines.clear()
+    if not is_event_stream:
+        if (message := _matching_reply(body, request_id)) is not None:
             return message
     raise FareError('invalid_response')
+
+
+def _matching_reply(payload: bytes | bytearray, request_id: int) -> dict | None:
+    decoded = json.loads(payload, parse_float=Decimal)
+    messages = decoded if isinstance(decoded, list) else [decoded]
+    for message in messages:
+        if not isinstance(message, dict) or message.get('id') != request_id or 'method' in message:
+            continue
+        if (message.get('jsonrpc') != '2.0' or type(message['id']) is not int
+                or ('result' in message) == ('error' in message)):
+            raise FareError('invalid_response')
+        return message
+    return None
 
 
 def _quote(entry: dict, request: FlightSearch, retrieved: datetime, carrier: str | None,
@@ -212,16 +235,18 @@ def _leg(value: dict, carrier: str | None, cabins: set[str]) -> FlightLeg:
     for segment in segments:
         code = segment['carrier']
         flight = segment['flightNumber'].replace(' ', '')
+        destination = segment['to']
         departure = _local_time(segment['departureTime'])
         arrival = _local_time(segment['arrivalTime'])
         if (segment['from'] != previous_airport or segment['fromCountry'] != 'India' or segment['toCountry'] != 'India'
+                or destination == previous_airport or not re.fullmatch(r'[A-Z]{3}', destination)
                 or departure < previous_arrival or arrival <= departure
                 or segment['cabinClass'].casefold() not in cabins or (carrier is not None and code != carrier)
                 or not re.fullmatch(r'[A-Z0-9]{2}', code) or not re.fullmatch(r'[A-Z0-9]{2,12}', flight)):
             raise ValueError('Unsupported segment')
         airlines.append(AIRLINE_NAMES.get(code, segment.get('carrierName') or code))
         flight_numbers.append(flight)
-        previous_airport = segment['to']
+        previous_airport = destination
         previous_arrival = arrival
     if (previous_airport != value['to'] or _local_time(segments[0]['departureTime']) != start
             or _local_time(segments[-1]['arrivalTime']) != end):

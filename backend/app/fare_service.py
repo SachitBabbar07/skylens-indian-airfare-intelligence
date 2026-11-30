@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from typing import Literal, TypeVar
@@ -37,6 +38,12 @@ class FareError(Exception):
         super().__init__(self.message)
 
 
+@dataclass
+class _MarketLookup:
+    task: asyncio.Task[list[LiveQuote] | None]
+    waiters: int = 0
+
+
 class FareService:
     def __init__(self, provider: LiveFareProvider | None = None, model: ValidatedFareModel | None = None,
                  timeout_seconds: float = 10, provider_cache_seconds: float = 0):
@@ -47,6 +54,7 @@ class FareService:
         self.timeout_seconds = timeout_seconds
         self.provider_cache_seconds = provider_cache_seconds
         self._recent_quotes: OrderedDict[str, tuple[float, list[LiveQuote]]] = OrderedDict()
+        self._market_lookups: dict[str, _MarketLookup] = {}
 
     def capabilities(self) -> dict:
         return {
@@ -59,13 +67,15 @@ class FareService:
         entry = self._recent_quotes.pop(key, None)
         if entry is None or entry[0] <= monotonic():
             return None
-        self._recent_quotes[key] = entry
-        return entry[1]
+        now = datetime.now(timezone.utc)
+        remaining = [quote for quote in entry[1] if quote.legs[0].departure > now]
+        if not remaining:
+            return None
+        self._recent_quotes[key] = (entry[0], remaining)
+        return remaining
 
     async def estimate(self, request: FlightSearch) -> EstimateResponse:
         key = request.model_dump_json()
-        quotes = self._cached_quotes(key)
-        market_status = 'available' if quotes else 'not_requested'
         model = None
         coverage = 'unsupported'
         model_status = 'unsupported'
@@ -83,6 +93,8 @@ class FareService:
                 model_error = exc
                 coverage, model_status = 'unavailable', exc.code
 
+        quotes = self._cached_quotes(key)
+        market_status = 'available' if quotes else 'not_requested'
         decision = select_estimate(request, model, quotes or [], coverage_status=coverage,
                                    model_status=model_status, market_status=market_status)
         if decision.response.estimation_method != 'unavailable':
@@ -99,7 +111,7 @@ class FareService:
                 raise FareError('unconfigured')
             market_status = 'unconfigured'
         elif quotes is None:
-            quotes = await self._search_source(self.provider, LiveQuote, request)
+            quotes = await self._search_market(key, self.provider, request)
             market_status = ('unsupported' if quotes is None else 'no_observations' if not quotes else 'available')
         decision = select_estimate(request, model, quotes or [], coverage_status=coverage,
                                    model_status=model_status, market_status=market_status)
@@ -109,6 +121,28 @@ class FareService:
             if len(self._recent_quotes) > 64:
                 self._recent_quotes.popitem(last=False)
         return decision.response
+
+    async def _search_market(self, key: str, provider: LiveFareProvider, request: FlightSearch) -> list[LiveQuote] | None:
+        lookup = self._market_lookups.get(key)
+        if lookup is None:
+            task = asyncio.create_task(self._search_source(provider, LiveQuote, request))
+            lookup = self._market_lookups[key] = _MarketLookup(task)
+            task.add_done_callback(lambda _: self._discard_idle_market_lookup(key, lookup))
+        lookup.waiters += 1
+        try:
+            # Cancelling one HTTP request must not cancel the shared lookup.
+            return await asyncio.shield(lookup.task)
+        finally:
+            lookup.waiters -= 1
+            if lookup.task.done():
+                self._discard_idle_market_lookup(key, lookup)
+
+    def _discard_idle_market_lookup(self, key: str, lookup: _MarketLookup) -> None:
+        if lookup.waiters == 0 and self._market_lookups.get(key) is lookup:
+            del self._market_lookups[key]
+            if not lookup.task.cancelled():
+                # Observe failures even if all callers disconnected before completion.
+                lookup.task.exception()
 
     async def _search_source(self, source: LiveFareProvider | ValidatedFareModel, result_type: type[T],
                              request: FlightSearch) -> list[T] | None:

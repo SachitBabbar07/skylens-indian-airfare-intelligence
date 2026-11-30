@@ -178,7 +178,8 @@ def _matches_quote(request: FlightSearch, quote: LiveQuote) -> bool:
     expected = [(request.origin, request.destination, request.departure_date)]
     if request.return_date:
         expected.append((request.destination, request.origin, request.return_date))
-    if actual != expected or (len(actual) == 2 and quote.legs[1].departure < quote.legs[0].arrival):
+    if (actual != expected or quote.legs[0].departure <= quote.retrieved_at
+            or (len(actual) == 2 and quote.legs[1].departure < quote.legs[0].arrival)):
         return False
     if request.airline is not None:
         airline = DOMESTIC_AIRLINES[request.airline].casefold()

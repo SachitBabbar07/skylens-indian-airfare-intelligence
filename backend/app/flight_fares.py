@@ -2,6 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
+import re
 from typing import Annotated, Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -51,6 +52,15 @@ class FlightSearch(Contract):
     cabin: Cabin = 'economy'
     airline: str | None = None
     travellers: Travellers = Field(default_factory=Travellers)
+
+    @field_validator('departure_date', 'return_date', mode='before')
+    @classmethod
+    def validate_date_format(cls, value: object) -> object:
+        if value is None or type(value) is date:
+            return value
+        if isinstance(value, str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+            return value
+        raise ValueError('Use a calendar date in YYYY-MM-DD format.')
 
     @field_validator('airline')
     @classmethod

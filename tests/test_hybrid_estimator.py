@@ -158,6 +158,19 @@ def test_only_quoted_inr_is_eligible_for_customer_display(search):
     assert (result.currency, result.estimated_median, result.observation_count) == ('INR', 4500, 1)
 
 
+def test_same_day_observation_for_an_already_departed_flight_cannot_set_the_reference(search):
+    departed = quote(search, 3000, hour=10)
+    upcoming = quote(search, 4500, hour=12)
+    retrieved = departed.legs[0].departure + timedelta(minutes=30)
+    departed.retrieved_at = upcoming.retrieved_at = retrieved.astimezone(timezone.utc)
+
+    unavailable = select(search, quotes=[departed]).response
+    assert unavailable.estimation_method == 'unavailable'
+    result = select(search, quotes=[departed, upcoming]).response
+    assert result.estimation_method == 'market_reference'
+    assert (result.estimated_median, result.observation_count) == (4500, 1)
+
+
 def test_incompatible_market_cohorts_choose_unique_largest_or_abstain_on_tie(search):
     first = quote(search, 4000, taxes='included')
     second = quote(search, 8000, hour=11, taxes='excluded')

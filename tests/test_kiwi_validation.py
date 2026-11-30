@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 import httpx
 import pytest
 
-from backend.app.fare_service import FareError
+from backend.app.fare_service import FareError, FareService
 from backend.app.flight_fares import FlightSearch, IST
 from backend.app.kiwi_fares import KiwiFareProvider
 
@@ -34,20 +34,31 @@ def sample():
     return query, document
 
 
-def search(query, document):
-    def respond(request):
+def rpc_transport(tool_response):
+    async def respond(request):
         rpc = json.loads(request.content)
         if rpc['method'] == 'notifications/initialized':
             return httpx.Response(202)
         if rpc['method'] == 'initialize':
-            result = {'protocolVersion': '2025-03-26'}
-        else:
-            assert rpc['method'] == 'tools/call'
-            result = {'structuredContent': document, 'isError': False}
-        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': rpc['id'], 'result': result})
+            return httpx.Response(200, json={
+                'jsonrpc': '2.0', 'id': rpc['id'], 'result': {'protocolVersion': '2025-03-26'},
+            })
+        assert rpc['method'] == 'tools/call'
+        return await tool_response(rpc)
+
+    return httpx.MockTransport(respond)
+
+
+def tool_reply(rpc, document):
+    return {'jsonrpc': '2.0', 'id': rpc['id'], 'result': {'structuredContent': document, 'isError': False}}
+
+
+def search(query, document):
+    async def respond(rpc):
+        return httpx.Response(200, json=tool_reply(rpc, document))
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        async with httpx.AsyncClient(transport=rpc_transport(respond)) as client:
             return await KiwiFareProvider(client).search(query)
 
     return asyncio.run(run())
@@ -101,4 +112,132 @@ def test_connection_times_are_chronologically_consistent(sample, segment, field,
 def test_stop_count_is_a_nonnegative_json_integer(sample, value):
     query, document = sample
     document['itineraries'][0]['outbound']['stops'] = value
+    assert_invalid(query, document)
+
+
+@pytest.mark.parametrize('batched', [False, True])
+def test_complete_streamed_reply_can_be_used_before_the_stream_closes(sample, batched):
+    query, document = sample
+
+    class ReplyStream(httpx.AsyncByteStream):
+        def __init__(self, reply):
+            self.reply = json.dumps(reply).encode('utf-8')
+
+        async def __aiter__(self):
+            yield b': keepalive\r\n\r\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\r\n\r\n'
+            yield b'data: ' + self.reply[:20]
+            yield self.reply[20:] + b'\r\n\r'
+            yield b'\n'
+            await asyncio.Future()
+
+    async def respond(rpc):
+        reply = tool_reply(rpc, document)
+        if batched:
+            reply = [{'jsonrpc': '2.0', 'method': 'notifications/progress'}, reply]
+        return httpx.Response(200, headers={'Content-Type': 'text/event-stream'},
+                              stream=ReplyStream(reply))
+
+    async def run():
+        async with httpx.AsyncClient(transport=rpc_transport(respond)) as client:
+            service = FareService(provider=KiwiFareProvider(client), timeout_seconds=0.2)
+            return await service.estimate(query)
+
+    assert asyncio.run(run()).estimation_method == 'market_reference'
+
+
+@pytest.mark.parametrize('change', ['wrong_version', 'wrong_id_type', 'result_with_error'])
+def test_malformed_jsonrpc_reply_cannot_produce_a_quote(sample, change):
+    query, document = sample
+
+    async def respond(rpc):
+        reply = tool_reply(rpc, document)
+        if change == 'wrong_version':
+            reply['jsonrpc'] = '1.0'
+        elif change == 'wrong_id_type':
+            reply['id'] = float(rpc['id'])
+        else:
+            reply['error'] = {'code': -32603, 'message': 'Internal error'}
+        return httpx.Response(200, json=reply)
+
+    async def run():
+        async with httpx.AsyncClient(transport=rpc_transport(respond)) as client:
+            return await KiwiFareProvider(client).search(query)
+
+    with pytest.raises(FareError) as failure:
+        asyncio.run(run())
+    assert failure.value.code == 'invalid_response'
+
+
+@pytest.mark.parametrize('fail_first_lookup', [False, True])
+def test_concurrent_identical_searches_share_upstream_result(sample, fail_first_lookup):
+    query, document = sample
+
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def respond(rpc):
+            calls.append(rpc['params']['arguments'])
+            first_call = len(calls) == 1
+            started.set()
+            await release.wait()
+            if first_call and fail_first_lookup:
+                return httpx.Response(429)
+            return httpx.Response(200, json=tool_reply(rpc, document))
+
+        async with httpx.AsyncClient(transport=rpc_transport(respond)) as client:
+            service = FareService(provider=KiwiFareProvider(client), provider_cache_seconds=60)
+            pending = [asyncio.create_task(service.estimate(query)) for _ in range(5)]
+            await started.wait()
+            await asyncio.sleep(0)
+            release.set()
+            results = await asyncio.gather(*pending, return_exceptions=True)
+            assert len(calls) == 1
+            if fail_first_lookup:
+                assert all(isinstance(result, FareError) and result.code == 'rate_limit' for result in results)
+            else:
+                assert all(result.estimation_method == 'market_reference' for result in results)
+            assert (await service.estimate(query)).estimation_method == 'market_reference'
+            assert len(calls) == (2 if fail_first_lookup else 1)
+
+    asyncio.run(run())
+
+
+def test_cancelling_one_waiter_preserves_another_identical_search(sample):
+    query, document = sample
+
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def respond(rpc):
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json=tool_reply(rpc, document))
+
+        async with httpx.AsyncClient(transport=rpc_transport(respond)) as client:
+            service = FareService(provider=KiwiFareProvider(client))
+            first = asyncio.create_task(service.estimate(query))
+            await started.wait()
+            second = asyncio.create_task(service.estimate(query))
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            release.set()
+            assert (await second).estimation_method == 'market_reference'
+            assert calls == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('connection_airport', ['', 'AMD-bus', 'DEL'])
+def test_malformed_intermediate_airport_cannot_produce_a_quote(sample, connection_airport):
+    query, document = sample
+    leg = document['itineraries'][0]['outbound']
+    leg['route'][1] = connection_airport
+    leg['segments'][0]['to'] = connection_airport
+    leg['segments'][1]['from'] = connection_airport
     assert_invalid(query, document)

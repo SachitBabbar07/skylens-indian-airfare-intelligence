@@ -66,7 +66,7 @@ def test_api_metadata_and_search(client):
     all_records=client.get('/airports',params={'supported_only':False}).json()['airports'];assert len(all_records)==len(pd.read_csv(ROOT/'reports/india_airport_master.csv'))
     assert client.get('/airports',params={'query':'DEL'}).json()['total']>=1
     assert client.get('/airports',params={'query':'no such airport'}).json()['total']==0
-    assert client.get('/supported-options',params={'model_id':'made_up'}).status_code==503
+    assert client.get('/supported-options',params={'model_id':'made_up'}).status_code==422
 
 def test_network_unknown_class_stays_unspecified(client):
     meta=next(m for m in client.get('/model-info').json()['models'] if m['id']=='network_2020')

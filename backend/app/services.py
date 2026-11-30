@@ -9,20 +9,35 @@ from skylens.prepare import ROOT
 from skylens.features import feature_frame,FEATURES,CATEGORICAL
 from backend.app.schemas import PredictionRequest
 LOG=logging.getLogger(__name__)
+AIRPORT_COLUMNS = {'iata_code', 'name', 'municipality', 'type', 'scheduled_service',
+                   'latitude_deg', 'longitude_deg', 'fare_endpoint_observations'}
+SUPPORT_COLUMNS = {'origin', 'destination', 'airline', 'cabin_class', 'stops', 'n',
+                   'duration_min', 'duration_max', 'lead_min', 'lead_max', 'hour_min', 'hour_max', 'eligible'}
 
 class ModelStore:
     def __init__(self,root:Path=ROOT):
         self.root=root;self.models={};self.errors={}
-        try:self.airports=pd.read_csv(root/'reports/airport_fare_coverage.csv',keep_default_na=False)
-        except Exception:self.airports=pd.DataFrame()
+        try:
+            self.airports = pd.read_csv(root/'reports/airport_fare_coverage.csv', keep_default_na=False)
+            if not AIRPORT_COLUMNS.issubset(self.airports.columns):
+                raise ValueError('Airport directory schema mismatch')
+        except (OSError, ValueError) as exc:
+            LOG.warning('Research airport directory unavailable (%s)', type(exc).__name__)
+            self.airports = pd.DataFrame()
         for name in ['cabin_2023','network_2020']:
             try:
                 folder=root/'models'/name;meta=json.loads((folder/'metadata.json').read_text(encoding='utf-8'))
                 if meta['id']!=name:raise ValueError('Model identity mismatch')
                 if hashlib.sha256((folder/'model.cbm').read_bytes()).hexdigest()!=meta['artifact_sha256']:raise ValueError('Artifact integrity check failed')
                 model=CatBoostRegressor();model.load_model(str(folder/'model.cbm'))
-                if list(model.feature_names_)!=FEATURES:raise ValueError('Feature schema mismatch')
-                support=pd.read_csv(folder/'support.csv');support=support[support.eligible.eq(True)]
+                if (meta.get('features') != FEATURES or list(model.feature_names_) != FEATURES
+                        or meta.get('categorical_features') != CATEGORICAL
+                        or model.get_cat_feature_indices() != [FEATURES.index(name) for name in CATEGORICAL]):
+                    raise ValueError('Feature schema mismatch')
+                support = pd.read_csv(folder/'support.csv')
+                if not SUPPORT_COLUMNS.issubset(support.columns):
+                    raise ValueError('Research support schema mismatch')
+                support = support[support.eligible.eq(True)]
                 importance=pd.read_csv(folder/'feature_importance.csv').to_dict('records')
                 groups=pd.read_csv(root/f'reports/{name}_subgroup_metrics.csv')
                 self.models[name]={'model':model,'meta':meta,'support':support,'importance':importance,'groups':groups}
@@ -71,6 +86,13 @@ class ModelStore:
         return {'model_id':request.model_id,'model_version':meta['version'],'estimate':pred,'unit':'source fare units','unit_verification':'unverified','output_kind':'unverified_research_model_output','currency':None,'price_scope':'unknown','passenger_basis':'unknown','research_only':True,'coverage_status':'experimental_historical_route','historical_support':n,'interval':None,'interval_status':'withheld_unvalidated_serving_domain','warnings':['Raw research model output in unverified model-output units. Not an actual fare, ticket price, booking quote or verified INR amount.','Currency, tax inclusion, passenger basis and booking journey type are not verified. Values remain unverified model-output units; no currency conversion is applied.','This research model cannot provide a verified INR total, round-trip fare, or current-date quote.','Prediction interval withheld: the offline holdout does not validate the currently accepted input domain.'],'inputs':request.model_dump(exclude={'research_acknowledged'})}
     def explain(self,request):
         bundle,x,n=self.frame(request)
-        shap=bundle['model'].get_feature_importance(Pool(x,cat_features=CATEGORICAL),type='ShapValues')[0];pred=float(bundle['model'].predict(x)[0]);baseline=float(shap[-1])
+        model = bundle['model']
+        shap_values = model.get_feature_importance(Pool(x, cat_features=CATEGORICAL), type='ShapValues')
+        pred = float(model.predict(x)[0])
+        if (shap_values.shape != (1, len(FEATURES) + 1) or not np.isfinite(shap_values).all()
+                or not math.isfinite(pred) or pred <= 0):
+            raise HTTPException(503, 'The model could not produce a valid research explanation for these inputs.')
+        shap = shap_values[0]
+        baseline = float(shap[-1])
         contributions=[{'feature':f,'value':x.iloc[0][f].item() if isinstance(x.iloc[0][f],np.generic) else x.iloc[0][f],'contribution':float(shap[i])} for i,f in enumerate(FEATURES)]
         return {'estimate':pred,'baseline':baseline,'contributions':sorted(contributions,key=lambda v:abs(v['contribution']),reverse=True),'additive_error':float(abs(baseline+sum(c['contribution'] for c in contributions)-pred)),'unit':'source fare units','currency':None,'research_only':True,'unit_verification':'unverified','interpretation':'SHAP assigns each input a contribution relative to the model baseline. Contributions use unverified model-output units, not rupee increases or savings. Positive values raise the raw output; negative values lower it. These are model associations, not causal effects.'}
