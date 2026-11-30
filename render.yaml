@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: skylens-indian-airfare
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: bash scripts/render.sh build
+    startCommand: bash scripts/render.sh start
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.14"
+      - key: NODE_VERSION
+        value: "24.11.1"

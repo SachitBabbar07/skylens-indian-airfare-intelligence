@@ -1,4 +1,6 @@
 .venv/
+.venv-*/
+*.egg-info/
 __pycache__/
 .pytest_cache/
 *.pyc
@@ -29,6 +31,8 @@ Thumbs.db
 Desktop.ini
 node_modules/
 frontend/dist/
+frontend/coverage/
+.render/
 data/raw/
 data/processed/
 data/interim/
