@@ -24,7 +24,7 @@ function matchesEstimate(response: Partial<FareEstimate> | null, query: FlightQu
       !validAmount(response.estimated_median)) return false;
   if (response.estimation_method === 'historical_ml') {
     return response.range_kind === 'point' && response.coverage_status === 'validated' &&
-      response.source_status.model === 'available' && response.observation_count === 0 &&
+      response.source_status.model === 'available' && response.observation_count === 0 && response.stop_profile === null &&
       validAmount(response.estimated_low) && validAmount(response.estimated_high) &&
       Number(response.estimated_low) === Number(response.estimated_median) &&
       Number(response.estimated_high) === Number(response.estimated_median);
@@ -67,7 +67,7 @@ export function useFlightSearch() {
     if (active.current) return;
     active.current = true;
     lastQuery.current = query;
-    setState({status: 'loading'});
+    setState({status: 'loading', query});
     try {
       setState(await requestFlightSearch(query));
     } finally {

@@ -6,7 +6,7 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const unavailable = 'The SkyLens server is unavailable. Start the local backend and retry.';
+  const unavailable = 'SkyLens could not connect. Try again in a moment.';
   let response: Response;
   try {
     response = await fetch(path, {signal: signal ?? AbortSignal.timeout(15_000),

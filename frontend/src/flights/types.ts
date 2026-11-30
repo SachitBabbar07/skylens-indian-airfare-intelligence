@@ -35,6 +35,6 @@ export type FareEstimate = PricedEstimate | (EstimateContext & {
   estimation_method: 'unavailable'; range_kind: 'unavailable'; estimated_median: null;
   estimated_low: null; estimated_high: null; currency: null; price_scope: null;
 });
-export type SearchState = {status: 'idle'} | {status: 'loading'} |
+export type SearchState = {status: 'idle'} | {status: 'loading'; query: FlightQuery} |
   {status: 'error'; message: string; retryable: boolean; query: FlightQuery} |
   {status: 'success'; estimate: FareEstimate; query: FlightQuery};

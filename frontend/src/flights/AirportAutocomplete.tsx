@@ -1,4 +1,4 @@
-import {useId, useState} from 'react';
+import {useEffect, useId, useState} from 'react';
 import type {Airport} from './types';
 
 export function findAirports(airports: Airport[], query: string, excludedCode?: string) {
@@ -24,6 +24,16 @@ export function AirportAutocomplete({label, value, airports, excludedCode, disab
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const matches = open ? findAirports(airports, query, excludedCode) : [];
+  const activeId = matches[active] ? `${id}-${active}` : undefined;
+  useEffect(() => {
+    const option = activeId ? document.getElementById(activeId) : null;
+    const list = option?.parentElement;
+    if (!list || !option) return;
+    const visible = list.getBoundingClientRect();
+    const current = option.getBoundingClientRect();
+    if (current.bottom > visible.bottom) list.scrollTop += current.bottom - visible.bottom;
+    if (current.top < visible.top) list.scrollTop -= visible.top - current.top;
+  }, [activeId]);
   const selectedLabel = value ? `${value.city || value.name} (${value.code})` : '';
   const choose = (airport: Airport) => {
     onChange(airport);
@@ -34,11 +44,11 @@ export function AirportAutocomplete({label, value, airports, excludedCode, disab
     <label htmlFor={id}>{label}</label>
     <input id={id} role="combobox" autoComplete="off" spellCheck={false} maxLength={100}
       aria-autocomplete="list" aria-expanded={open} aria-controls={open ? `${id}-list` : undefined}
-      aria-activedescendant={open && matches[active] ? `${id}-${active}` : undefined}
+      aria-activedescendant={activeId}
       aria-describedby={value && !open ? `${id}-description` : undefined} disabled={disabled}
       placeholder="City or airport" value={open ? query : selectedLabel || query}
       onFocus={() => {setQuery(value ? '' : query); setOpen(true); setActive(0);}}
-      onClick={() => {if (!open) {setOpen(true); setActive(0);}}}
+      onClick={() => {if (!open) {setQuery(value ? '' : query); setOpen(true); setActive(0);}}}
       onBlur={() => {setOpen(false); if (value) setQuery('');}}
       onChange={event => {setQuery(event.target.value);setOpen(true);setActive(0);onChange(null);}}
       onKeyDown={event => {

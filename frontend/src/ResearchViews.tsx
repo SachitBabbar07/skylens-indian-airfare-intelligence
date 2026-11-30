@@ -36,12 +36,11 @@ export type ResearchExplanation = {
 
 export function CustomerStatus() {
   return <section className="customer-status panel" aria-labelledby="customer-status-title">
-    <span className="small-label">HISTORICAL MODELS / RESEARCH ONLY</span>
     <h2 id="customer-status-title">Price definition awaiting verification</h2>
     <p className="status-message">{FARE_UNAVAILABLE_MESSAGE}</p>
     <p className="muted">Evidence required for customer-facing ML predictions</p>
     <ul className="evidence-list">{MISSING_EVIDENCE.map(item => <li key={item}>{item}</li>)}</ul>
-    <button className="unavailable-button" disabled>Historical ML fare prediction unavailable</button>
+    <p className="research-availability">Historical ML fare prediction unavailable</p>
   </section>;
 }
 
@@ -70,7 +69,7 @@ export function ResearchOverview({counts, eligibleAirports, eligibleProfiles, on
   return <>
     <CustomerStatus/>
     <section className="research-summary">
-      <div><span className="small-label">AVAILABLE NOW / RESEARCH</span>
+      <div>
         <h2>Inspect the evidence and the models</h2>
         <p className="muted">Explore dataset coverage, saved evaluation results and feature contributions.
           Raw outputs describe a historical training target whose monetary meaning is unverified.</p>
@@ -92,12 +91,14 @@ export function ResearchOverview({counts, eligibleAirports, eligibleProfiles, on
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const unverified = (v: ResearchResult | ResearchExplanation) => v.currency === null &&
   v.unit === 'source fare units' && v.research_only === true && v.unit_verification === 'unverified';
-export function validResearchOutput(result: ResearchResult, explanation: ResearchExplanation) {
-  return unverified(result) && unverified(explanation) && result.output_kind === 'unverified_research_model_output' &&
+export function validResearchOutput(result: ResearchResult | null, explanation: ResearchExplanation | null) {
+  return Boolean(result && explanation && unverified(result) && unverified(explanation) &&
+    result.output_kind === 'unverified_research_model_output' &&
     result.interval === null && finite(result.estimate) && finite(result.historical_support) &&
     finite(explanation.estimate) && Math.abs(result.estimate - explanation.estimate) < 1e-6 &&
     finite(explanation.baseline) && finite(explanation.additive_error) && Array.isArray(explanation.contributions) &&
-    explanation.contributions.every(v => finite(v.contribution));
+    explanation.contributions.every(v => typeof v?.feature === 'string' &&
+      (typeof v.value === 'string' || finite(v.value)) && finite(v.contribution)));
 }
 const fmt = (n: number) => new Intl.NumberFormat('en-IN', {maximumFractionDigits: 2}).format(n);
 const label = (name: string) => name.replaceAll('_', ' ');

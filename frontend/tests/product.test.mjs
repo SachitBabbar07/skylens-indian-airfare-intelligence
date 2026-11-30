@@ -54,6 +54,26 @@ const unavailableEstimate = {...marketEstimate, estimated_low: null, estimated_m
   currency: null, estimation_method: 'unavailable', range_kind: 'unavailable', stop_profile: null, source_status: {model: 'unsupported', market: 'no_observations'},
   price_scope: null, taxes: null, fees: null, observation_count: 0, disclaimer: 'No comparable fares for these travel dates.'};
 
+test('the trip header shows directory airport names and lets users modify their search', () => {
+  const html = render(FlightResults, {state: {status: 'success', query: comparisonQuery, estimate: marketEstimate},
+    airports: [{code: 'PNQ', city: 'Pune', name: 'Pune International Airport'},
+      {code: 'DEL', city: 'New Delhi', name: 'Indira Gandhi International Airport'}],
+    onModify() {}, retry() {}});
+  assert.match(html, /Pune International Airport/);
+  assert.match(html, /Indira Gandhi International Airport/);
+  assert.match(html, /<button[^>]*>.*Modify search/);
+  assert.match(html, /9 comparable itineraries/);
+  assert.match(html, /Indicative estimate\. The final booking price may change/);
+});
+
+test('loading retains the submitted trip context without presenting a fare', () => {
+  const html = render(FlightResults, {state: {status: 'loading', query: comparisonQuery}, retry() {}});
+  assert.match(html, /Checking fare sources/);
+  assert.match(html, /PNQ → DEL/);
+  assert.match(html, /2 travellers/);
+  assert.doesNotMatch(html, /₹|estimate-amount|Try again/);
+});
+
 test('an unsupported prediction stays in SkyLens and displays neither a price nor a booking link', async context => {
   const query = {origin: 'DEL', destination: 'IXC', journey: 'one_way', departure_date: '2026-11-25',
     cabin: 'economy', airline: 'indigo', travellers: {adults: 1, children: 0, infants: 0}};
@@ -94,7 +114,7 @@ test('a backend outage can recover on manual retry and show a labelled model est
   const recovered = await requestFlightSearch(comparisonQuery);
   assert.equal(recovered.status, 'success');
   const recoveredHtml = render(FlightResults, {state: recovered, retry() {}});
-  assert.match(recoveredHtml, /Historical ML estimate/);
+  assert.match(recoveredHtml, /Validated historical ML estimate/);
   assert.equal(recoveredHtml.match(/₹1,234\.50/g)?.length, 1);
   assert.doesNotMatch(recoveredHtml, /Market-based|Non-stop|booking link|href=/);
   assert.equal(calls, 2);
@@ -139,6 +159,14 @@ test('legacy individual offers and unrecognized numerical sources do not reach t
   }
 });
 
+test('a corrupted model stop profile is withheld before the fare card renders', async context => {
+  context.mock.method(globalThis, 'fetch', async () =>
+    Response.json({...modelEstimate, stop_profile: 'nonstop'}));
+  const state = await requestFlightSearch(comparisonQuery);
+  assert.equal(state.status, 'error');
+  assert.doesNotMatch(render(FlightResults, {state, retry() {}}), /₹|estimate-amount/);
+});
+
 test('unusable amounts, currency, trip scope and unsupported model outputs are withheld', async context => {
   const changes = [{estimated_median: null}, {estimated_median: '8000'}, {stop_profile: [0]},
     {range_kind: 'limited_sample'}, {estimated_low: '-1'}, {estimated_high: '6000'}, {estimated_low: 'NaN'},
@@ -166,7 +194,7 @@ test('an unavailable estimate shows the trip and reason without inventing a fare
   assert.match(html, /PNQ → DEL/);
   assert.match(html, /No comparable fares for these travel dates/);
   assert.doesNotMatch(html, /Try again|href=/);
-  for (const empty of [state, {status: 'idle'}, {status: 'loading'},
+  for (const empty of [state, {status: 'idle'}, {status: 'loading', query: comparisonQuery},
     {status: 'error', message: 'The fare source timed out.', retryable: true, query: comparisonQuery}]) {
     assert.doesNotMatch(render(FlightResults, {state: empty, retry() {}}), /₹|estimate-amount/);
   }
@@ -175,7 +203,7 @@ test('an unavailable estimate shows the trip and reason without inventing a fare
 test('research overview keeps historical predictions disabled and identifies the market fallback', () => {
   const html = render(views.ResearchOverview, {counts: {}, eligibleAirports: 0, eligibleProfiles: 0, onResearch() {}});
   assert.match(html, /historical training target.*unverified/i);
-  assert.match(html, /disabled=""[^>]*>Historical ML fare prediction unavailable/);
+  assert.match(html, /<p class="research-availability">Historical ML fare prediction unavailable/);
   assert.match(html, /comparable market observations/);
   assert.match(html, /Independent evaluation for the intended customer prediction scope/);
   assert.match(html, /Open research tools/);
@@ -212,6 +240,18 @@ test('SHAP remains usable in unverified units and cannot claim rupee impacts', (
   const unsafe = render(views.ResearchOutput, {result, explanation: {...explanation, currency: 'INR'}, busy: false});
   assert.match(unsafe, /Research output withheld/);
   assert.doesNotMatch(unsafe, /345\.68|₹/);
+});
+
+test('malformed research responses are withheld without crashing the research page', () => {
+  assert.equal(views.validResearchOutput(result, null), false);
+  for (const item of [null, {feature: 17, value: 'test', contribution: 1},
+    {feature: 'duration', value: {invalid: true}, contribution: 1}]) {
+    const corrupt = {...explanation, contributions: [item]};
+    assert.equal(views.validResearchOutput(result, corrupt), false);
+    const html = render(views.ResearchOutput, {result, explanation: corrupt, busy: false});
+    assert.match(html, /Research output withheld/);
+    assert.doesNotMatch(html, /12,345|₹/);
+  }
 });
 
 test('empty and loading states do not invent an amount', () => {

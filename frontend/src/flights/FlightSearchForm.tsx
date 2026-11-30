@@ -1,4 +1,5 @@
 import {useState, type FormEvent} from 'react';
+import {Icon} from '../SiteChrome';
 import {AirportAutocomplete} from './AirportAutocomplete';
 import {TravellerSelector} from './TravellerSelector';
 import {indiaToday} from './dates';
@@ -44,14 +45,17 @@ export function FlightSearchForm({airports, airlines, busy, onSearch, onEdit}: {
       ...(roundTrip ? {return_date: returnDate} : {}), ...(airline ? {airline} : {}), cabin: selectedCabin, travellers: party});
   }
 
-  return <form className="flight-panel" onSubmit={submit} aria-label="Flight search" aria-busy={busy}>
-    <fieldset className="journey-options" disabled={busy}>
-      <legend className="flight-sr-only">Journey type</legend>
-      <label><input type="radio" name="journey" checked={!roundTrip}
-        onChange={() => {setJourney('one_way');setReturn('');edited();}}/> One Way</label>
-      <label><input type="radio" name="journey" checked={roundTrip}
-        onChange={() => {setJourney('round_trip');edited();}}/> Round Trip</label>
-    </fieldset>
+  return <form className="flight-panel" onSubmit={submit} aria-labelledby="search-title" aria-busy={busy}>
+    <div className="search-heading">
+      <h2 id="search-title"><Icon name="plane" size={21}/> Flight search</h2>
+      <fieldset className="journey-options" disabled={busy}>
+        <legend className="flight-sr-only">Journey type</legend>
+        <label><input type="radio" name="journey" checked={!roundTrip}
+          onChange={() => {setJourney('one_way');setReturn('');edited();}}/> One way</label>
+        <label><input type="radio" name="journey" checked={roundTrip}
+          onChange={() => {setJourney('round_trip');edited();}}/> Round trip</label>
+      </fieldset>
+    </div>
 
     <div className={`flight-fields${roundTrip ? ' has-return' : ''}`}>
       <div className="route-fields">
@@ -60,7 +64,7 @@ export function FlightSearchForm({airports, airlines, busy, onSearch, onEdit}: {
         <button className="swap-airports" aria-label="Swap airports" type="button"
           disabled={busy || (!origin && !destination)} onClick={() => {
             setOrigin(destination);setDestination(origin);setSwapCount(count => count + 1);edited();
-          }}>⇄</button>
+          }}><Icon name="swap" size={19}/></button>
         <AirportAutocomplete key={`to-${swapCount}`} label="To" value={destination} airports={airports} excludedCode={origin?.code}
           disabled={busy} onChange={value => {setDestination(value);edited();}}/>
       </div>
@@ -87,7 +91,7 @@ export function FlightSearchForm({airports, airlines, busy, onSearch, onEdit}: {
         </select>
       </label>}
       <button className="search-flights" type="submit" disabled={busy || !airports.length}>
-        {busy ? 'Estimating fare…' : 'Get estimate'}
+        <Icon name="search" size={19}/>{busy ? 'Estimating fare…' : 'Search flights'}
       </button>
     </div>
   </form>;

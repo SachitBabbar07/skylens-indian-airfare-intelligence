@@ -1,9 +1,12 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {api} from './api';
+import {Icon, SiteFooter, SiteHeader} from './SiteChrome';
+import {FlightHero, FlightInformation} from './flights/FlightLanding';
 import {FlightSearchForm} from './flights/FlightSearchForm';
 import {FlightResults} from './flights/FlightResults';
 import {useFlightSearch} from './flights/useFlightSearch';
 import type {Airport, SearchCapabilities} from './flights/types';
+import './design.css';
 import './flights/flights.css';
 
 export default function FlightApp() {
@@ -13,6 +16,20 @@ export default function FlightApp() {
   const [attempt, setAttempt] = useState(0);
   const airlines = capabilities?.airlines ?? [];
   const {state, search, clear, retry} = useFlightSearch();
+  const searchArea = useRef<HTMLDivElement>(null);
+  const resultsArea = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (state.status === 'loading') {
+      resultsArea.current?.focus({preventScroll: true});
+      resultsArea.current?.scrollIntoView({block: 'nearest'});
+    }
+  }, [state.status]);
+
+  function modifySearch() {
+    searchArea.current?.focus({preventScroll: true});
+    searchArea.current?.scrollIntoView({block: 'start'});
+  }
 
   useEffect(() => {
     const request = new AbortController();
@@ -33,32 +50,25 @@ export default function FlightApp() {
   }, [attempt]);
 
   return <div className="flight-app">
-    <a className="flight-skip" href="#flight-main">Skip to flight search</a>
-    <header className="flight-header">
-      <div className="flight-width header-inner">
-        <a className="flight-brand" href="/"><img src="/favicon.svg" alt="" width="36" height="36"/>SkyLens</a>
-        <nav aria-label="Main navigation">
-          <a href="/" aria-current="page">Flights</a>
-          <a href="/research.html">Research</a>
-        </nav>
-      </div>
-    </header>
-    <main className="flight-main">
-      <section className="flight-width flight-hero" aria-labelledby="flight-title">
-        <img className="flight-hero-photo" src="/flights-hero.webp" alt="" fetchPriority="high"/>
-        <div className="flight-hero-content">
-          <h1 id="flight-title">Estimate flight fares <span>in India</span></h1>
-          <p className="flight-intro">See an indicative fare for your travel dates and passengers.</p>
+    <a className="site-skip" href="#flight-search">Skip to flight search</a>
+    <SiteHeader page="flights"/>
+    <main>
+      <div className="flight-masthead">
+        <FlightHero/>
+        <div className="site-width" id="flight-search" tabIndex={-1} ref={searchArea}>
+          <FlightSearchForm airports={airports} airlines={airlines} busy={state.status === 'loading'}
+            onSearch={query => void search(query)} onEdit={clear}/>
+          {loadError && <div className="flight-status directory-status" role="status">
+            <Icon name="info"/><p>{loadError}</p>
+            <button className="outlined-button" type="button" onClick={() => setAttempt(value => value + 1)}>Retry connection</button>
+          </div>}
         </div>
-      </section>
-      <div className="flight-search-area" id="flight-main" tabIndex={-1}>
-        <FlightSearchForm airports={airports} airlines={airlines} busy={state.status === 'loading'}
-          onSearch={query => void search(query)} onEdit={clear}/>
-        {loadError && <div className="flight-status" role="status"><p>{loadError}</p>
-          <button className="small-button" type="button" onClick={() => setAttempt(value => value + 1)}>Retry connection</button></div>}
-        <div aria-live="polite"><FlightResults state={state} airlines={airlines} retry={retry}/></div>
       </div>
+      <div className="site-width" id="flight-results" aria-live="polite" tabIndex={-1} ref={resultsArea}>
+        <FlightResults state={state} airports={airports} airlines={airlines} retry={retry} onModify={modifySearch}/>
+      </div>
+      <FlightInformation/>
     </main>
-    <footer className="flight-width flight-footer"><span>SkyLens</span><span>Indian domestic flights</span><a href="/research.html">Research</a></footer>
+    <SiteFooter hideResearch/>
   </div>;
 }
