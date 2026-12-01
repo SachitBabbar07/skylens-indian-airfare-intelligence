@@ -5,7 +5,7 @@ SkyLens searches Indian domestic itineraries and estimates an indicative INR tot
 ![SkyLens flight search and market fare result for New Delhi to Mumbai](docs/screenshots/flights-fare-estimate.jpg)
 
 *Actual local build on 30 November 2026. The estimate is based on a dated provider sample, with tax and fee inclusion unknown.*
-
+  
 ## Features
 
 - Search the reviewed directory of 165 Indian IATA codes by city, airport name or code.
